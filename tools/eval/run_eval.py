@@ -14,8 +14,10 @@ with the Imu filter off; the methods that need an IMU (OpenVINS, VINS-RGBD, OKVI
 Outputs, in <out>/<dataset>/ (default <out>: logs/eval):
     <method>_trajectory_<sequence>.txt        TUM trajectory, as published by the filter
     <method>_timing_<sequence>.csv            per-frame tracking time
-    orbslam3_final_trajectory_<sequence>.txt  ORB-SLAM3 after all its optimizations
-    okvis2_final_trajectory_<sequence>.txt    OKVIS2 after its last loop-closure optimization
+    orbslam3_LC_trajectory_<sequence>.txt     ORB-SLAM3 after all its optimizations
+    okvis2_LC_trajectory_<sequence>.txt       OKVIS2 after its last loop-closure optimization
+    vinsrgbd_LC_trajectory_<sequence>.txt     VINS-RGBD, its poses moved by its pose graph after the last optimization
+    ThreadSlam_LC_trajectory_<sequence>.txt   ThreadSlam, its poses moved by the later loop closures
     confs/<method>_<sequence>.conf            the conf that was run
     logs/<method>_<sequence>.log              core log (Core.LogFile)
     logs/<method>_<sequence>.console.txt      first and last lines of the console output
@@ -266,7 +268,13 @@ def build_conf(run, app_dir):
     m, seq = run.method, run.seq
     cfg = load_conf(m.conf_path)
     core = cfg["Core"]
-    base = (app_dir / core.get("BasePath", ".")).resolve()
+    # BasePath is relative to the cwd the datablock was written for: the repo root (thread_slam.conf, ".")
+    # or bin/ (the baselines, ".."). Take the one whose Filters folder exists and write it absolute,
+    # so the core's cwd (bin/) does not matter.
+    rel = core.get("BasePath", ".")
+    bases = [(d / rel).resolve() for d in (app_dir, REPO)]
+    base = next((b for b in bases if (b / core.get("Filters", "bin/filters")).is_dir()), bases[0])
+    core["BasePath"] = str(base)
     template_db = str(core.get("ReplayDB", "")).rstrip("/")
 
     core["ReplayDB"] = str(seq.dir) + "/"

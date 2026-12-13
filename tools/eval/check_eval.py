@@ -53,6 +53,7 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_DATA = Path("/home/sorin/data/evaluation/cyc")
 
 FIRST_METHOD = "ThreadSlam"         # listed first; the others alphabetically
+LC_SUFFIX = "_LC"                   # <method>_LC: the trajectory written at shutdown, after the loop closures (final_trajectory)
 COVER_GAP_S = 1.0                   # an estimate gap longer than this leaves the ground truth uncovered
 BLOCK_GAP_S = 1.0                   # RPE pairs do not span a gap of the matched poses longer than this
 SCALE_FLAG = (0.8, 1.25)            # Sim(3) scale outside this range: flagged
@@ -300,7 +301,7 @@ def methods_in(out_dir, seq_names):
 
 def method_order(names):
     def key(m):
-        base = m[: -len("_final")] if m.endswith("_final") else m
+        base = m[: -len(LC_SUFFIX)] if m.endswith(LC_SUFFIX) else m
         return (base != FIRST_METHOD, base, m != base)
     return sorted(names, key=key)
 
@@ -322,7 +323,7 @@ def read_timing(path):
 
 def evaluate_row(method, seq, out_dir, gt, args):
     row = Row(method)
-    base = method[: -len("_final")] if method.endswith("_final") else method
+    base = method[: -len(LC_SUFFIX)] if method.endswith(LC_SUFFIX) else method
     run_json = out_dir / "runs" / f"{base}_{seq.name}.json"
     traj = out_dir / f"{method}_trajectory_{seq.name}.txt"
     if run_json.exists():
@@ -531,7 +532,7 @@ def main():
     ap.add_argument("--scan-step", type=float, default=0.01, help="[s] (default 0.01)")
     ap.add_argument("--max-gap", type=float, default=0.2,
                     help="largest gap between samples that is interpolated [s] (default 0.2; sparse ground truth: 3x its period)")
-    ap.add_argument("--no-final", action="store_true", help="leave out the <method>_final trajectories (ORB-SLAM3 after its final BA)")
+    ap.add_argument("--no-lc", action="store_true", help="leave out the <method>_LC trajectories (written at shutdown, after the loop closures)")
     ap.add_argument("--csv", type=Path, help="also write the metrics to this CSV file (metres, degrees)")
     ap.add_argument("--data", type=Path, default=DEFAULT_DATA, help=f"converted datablocks (default {DEFAULT_DATA})")
     ap.add_argument("--out", type=Path, default=REPO / "logs" / "eval", help="run_eval.py's output folder")
@@ -566,9 +567,9 @@ def main():
         out_dir = out_root / ds
         methods = methods_in(out_dir, [s.name for s in ds_seqs]) if out_dir.is_dir() else set()
         if wanted:
-            methods = {m for m in methods if m in wanted or (m.endswith("_final") and m[: -len("_final")] in wanted)} | set(wanted)
-        if args.no_final:
-            methods = {m for m in methods if not m.endswith("_final")}
+            methods = {m for m in methods if m in wanted or (m.endswith(LC_SUFFIX) and m[: -len(LC_SUFFIX)] in wanted)} | set(wanted)
+        if args.no_lc:
+            methods = {m for m in methods if not m.endswith(LC_SUFFIX)}
         methods = method_order(methods)
         for seq in ds_seqs:
             has_result = any(out_dir.glob(f"*_trajectory_{seq.name}.txt")) or any(out_dir.glob(f"runs/*_{seq.name}.json"))

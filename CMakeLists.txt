@@ -35,8 +35,8 @@ set(CyC_CUDA_VERSION "11.8")
 # ThreadSlam release the runtime and the filters are downloaded from. They are built from the CyC_inference commit
 # this repository pins, whose headers the filters built here from source use: update the tag together with the
 # submodule.
-set(CyC_THREADSLAM_RELEASE "v0.3.0")
-set(CyC_THREADSLAM_URL "https://github.com/cybercortex-robotics/ThreadSlam/releases/download")
+# set(CyC_THREADSLAM_RELEASE "v0.3.0")
+# set(CyC_THREADSLAM_URL "https://github.com/cybercortex-robotics/ThreadSlam/releases/download")
 ######## !USER DEFINED VARIABLES ########
 
 if (NOT ANDROID)
@@ -84,6 +84,20 @@ link_directories(${CyC_THIRD_PARTY_LIBRARY_DIRECTORIES})
 # /etc/os-release, e.g. linux-gcc-x64-ubuntu24.04): the binaries run only on the release they are built on.
 # ------------------------------------------------------------------------------------------------------------------
 function(cyc_release _package _name)
+    set(_bin_dir "${CMAKE_SOURCE_DIR}/bin")
+    set(_app "App_CycCore${CMAKE_EXECUTABLE_SUFFIX}")
+    set(_filter "${CyC_FILTERS_PATH}/${CMAKE_SHARED_LIBRARY_PREFIX}${_name}${CMAKE_SHARED_LIBRARY_SUFFIX}")
+
+    # No release set: use the runtime and the filters already in bin/ (e.g. built from CyC_GraphSense_DEV)
+    if ("${CyC_THREADSLAM_RELEASE}" STREQUAL "" OR "${CyC_THREADSLAM_URL}" STREQUAL "")
+        if (NOT EXISTS "${_bin_dir}/${_app}" OR NOT EXISTS "${_bin_dir}/${_filter}")
+            message(FATAL_ERROR "${_name}: CyC_THREADSLAM_RELEASE / CyC_THREADSLAM_URL are not set and bin/ has no "
+                                "${_app} and ${_filter}. Set the release to download them, or copy them into bin/.")
+        endif()
+        message(STATUS "${_name}: no release set, using the binaries in ${_bin_dir}")
+        return()
+    endif()
+
     set(_platform "${CyC_LIBS_BINARY_KEY}")
     if (UNIX AND EXISTS "/etc/os-release")
         file(STRINGS "/etc/os-release" _os_release REGEX "^(ID|VERSION_ID)=")

@@ -2,12 +2,14 @@
 # Author: Sorin Mihai Grigorescu
 #
 # Baseline filter: VINS-RGBD (Shan et al., Sensors 2019), https://github.com/STAR-Center/VINS-RGBD
-# Mode: RGB-D-inertial sliding window odometry (VINS-Mono extended with depth). No loop closure node.
+# Mode: RGB-D-inertial sliding window odometry (VINS-Mono extended with depth), with its loop closure node
+# (pose_graph: DBoW2 loop detection, fast relocalization, 4-DoF pose graph), as in its RealSense configuration.
 #
 # VINS-RGBD is GPLv3: this filter is for evaluation only and must not be distributed with the CyC libraries.
 #
 # Upstream is a set of ROS packages. ROS is not needed here: the algorithm sources are compiled against the small
-# stand-in headers of src/ros_stub, and the two node files are replaced by the adapter (see CVinsRgbdAdapter.cpp).
+# stand-in headers of src/ros_stub, and the three node files are replaced by the adapter and two bridges (see
+# CVinsRgbdAdapter.cpp, VinsFeatureTrackerBridge.cpp, VinsPoseGraphBridge.cpp).
 #
 # System packages needed (Debian / Ubuntu): libboost-dev (headers), and Ceres as for Filter_Vision_ThreadSlam.
 
@@ -140,9 +142,47 @@ cyc_baselines_opencv(vinsrgbd_estimator)
 cyc_baselines_ceres(vinsrgbd_estimator)
 target_link_libraries(vinsrgbd_estimator PUBLIC vinsrgbd_sophus vinsrgbd_ros_stub pthread)
 
+# ------------------------------------------------------------------------------------------------------- Pose graph
+# Upstream's pose_graph target without its node and its ROS display class: the bridge replaces both (see
+# VinsPoseGraphBridge.cpp). Its own utility.cpp is not compiled: it is the estimator's, which defines the same
+# function. The pose graph's headers stay private to this library, as the tracker's: ROW and COL (int here, double in
+# the estimator) and VINS_RESULT_PATH are globals of both, renamed on this side. Its sources use three constants of
+# OpenCV's C API, which VinsPoseGraphOpenCvCompat.h brings back. The BRIEF vocabulary and pattern are those of the
+# downloaded source.
+set(VINS_PG ${VINS}/pose_graph/src)
+cyc_baselines_algorithm_library(vinsrgbd_pose_graph
+    CXX_STANDARD 14
+    SOURCES
+        ${VINS_PG}/pose_graph.cpp
+        ${VINS_PG}/keyframe.cpp
+        ${VINS_PG}/ThirdParty/DBoW/BowVector.cpp
+        ${VINS_PG}/ThirdParty/DBoW/FBrief.cpp
+        ${VINS_PG}/ThirdParty/DBoW/FeatureVector.cpp
+        ${VINS_PG}/ThirdParty/DBoW/QueryResults.cpp
+        ${VINS_PG}/ThirdParty/DBoW/ScoringObject.cpp
+        ${VINS_PG}/ThirdParty/DUtils/Random.cpp
+        ${VINS_PG}/ThirdParty/DUtils/Timestamp.cpp
+        ${VINS_PG}/ThirdParty/DVision/BRIEF.cpp
+        ${VINS_PG}/ThirdParty/VocabularyBinary.cpp
+        src/VinsPoseGraphBridge.cpp)
+target_include_directories(vinsrgbd_pose_graph PRIVATE
+    ${STUB}
+    ${VINS_PG}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(vinsrgbd_pose_graph PRIVATE
+    ROW=CYC_VINS_PG_ROW
+    COL=CYC_VINS_PG_COL
+    VINS_RESULT_PATH=CYC_VINS_PG_RESULT_PATH
+    CYC_VINS_SUPPORT_FILES="${VINS}/support_files")
+target_compile_options(vinsrgbd_pose_graph PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/VinsPoseGraphOpenCvCompat.h")
+target_link_libraries(vinsrgbd_pose_graph PUBLIC vinsrgbd_camera_model vinsrgbd_ros_stub Boost::boost pthread)
+cyc_baselines_eigen(vinsrgbd_pose_graph)
+cyc_baselines_opencv(vinsrgbd_pose_graph)
+cyc_baselines_ceres(vinsrgbd_pose_graph)
+
 # ---------------------------------------------------------------------------------------------------------- Filter
 cyc_baselines_add_filter(${FILTER_NAME}
     FILTER_SOURCE           src/CVinsRgbdFilter.cpp
     ADAPTER_SOURCES         src/CVinsRgbdAdapter.cpp
-    ADAPTER_LIBS            vinsrgbd_estimator vinsrgbd_feature_tracker
+    ADAPTER_LIBS            vinsrgbd_estimator vinsrgbd_feature_tracker vinsrgbd_pose_graph
     ADAPTER_CXX_STANDARD    14)

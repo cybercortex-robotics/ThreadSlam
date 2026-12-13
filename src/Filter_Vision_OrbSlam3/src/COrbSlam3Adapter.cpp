@@ -368,7 +368,7 @@ namespace
     // camera, relative to the first keyframe of the largest map.
     void COrbSlam3Adapter::save_final_trajectory()
     {
-        const std::string raw_path = m_WorkDir + "/orbslam3_final_raw.txt";
+        const std::string raw_path = m_WorkDir + "/orbslam3_LC_raw.txt";
         if (m_Sensor == ORB_SLAM3::System::MONOCULAR)
             m_pSlam->SaveKeyFrameTrajectoryEuRoC(raw_path);     // frame trajectory is not available for monocular
         else

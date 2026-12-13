@@ -439,7 +439,7 @@ namespace
         m_T_S_B = cyc_baselines::mat4_inv(_calib.T_B_I);
         m_ImuRate = (_calib.imu_rate > 1.) ? _calib.imu_rate : 200.;
         m_FinalTrajectoryPath = cyc_baselines::param(_params, "final_trajectory");
-        m_FinalRawPath = _calib.work_dir + "/okvis2_final_raw.txt";
+        m_FinalRawPath = _calib.work_dir + "/okvis2_LC_raw.txt";
         m_PublishWaitMs = std::max(1, cyc_baselines::param_int(_params, "publish_wait_ms", 200));
 
         // glog is shared by the whole process (Ceres logs through it as well): changed only when asked for
