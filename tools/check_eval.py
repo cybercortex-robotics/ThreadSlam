@@ -26,11 +26,11 @@ samples are at most --max-gap apart: mocap dropouts and the corridors outside th
 
 Run it with the CyberCortex.AI venv (needs numpy, scipy):
     source /home/sorin/dev/src/CyberCortex.AI/venv/bin/activate
-    python tools/eval/check_eval.py                                  # lists the datasets with results
-    python tools/eval/check_eval.py vcu_rvi --seqs lab-simple1       # table of one sequence
-    python tools/eval/check_eval.py vcu_rvi --seqs 'lab-simple*'     # tables + summary of the lab-simple sequences
-    python tools/eval/check_eval.py vcu_rvi --scan-offset            # + best camera / ground-truth time offset
-    python tools/eval/check_eval.py all --csv logs/eval/eval.csv     # every dataset, metrics also written as CSV
+    python tools/check_eval.py                                  # lists the datasets with results
+    python tools/check_eval.py vcu_rvi --seqs lab-simple1       # table of one sequence
+    python tools/check_eval.py vcu_rvi --seqs 'lab-simple*'     # tables + summary of the lab-simple sequences
+    python tools/check_eval.py vcu_rvi --scan-offset            # + best camera / ground-truth time offset
+    python tools/check_eval.py all --csv logs/eval/eval.csv     # every dataset, metrics also written as CSV
 """
 
 import argparse
@@ -49,7 +49,7 @@ try:
 except ImportError:
     sys.exit("numpy / scipy not found: run with the venv, e.g. /home/sorin/dev/src/CyberCortex.AI/venv/bin/python " + " ".join(sys.argv))
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = Path("/home/sorin/data/evaluation/cyc")
 
 FIRST_METHOD = "ThreadSlam"         # listed first; the others alphabetically

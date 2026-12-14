@@ -11,7 +11,7 @@ This repository holds:
 - the build setup that downloads the prebuilt ThreadSLAM filter, the CyberCortex.AI runtime (`App_CycCore`) and the visualization filters from this repository's [GitHub releases](https://github.com/cybercortex-robotics/ThreadSlam/releases);
 - the camera and IMU filters, built from source from the [CyC_Sensors](https://github.com/cybercortex-robotics/CyC_Sensors) submodule;
 - the baseline SLAM / VIO methods used in the evaluation (ORB-SLAM3, OpenVINS, VINS-RGBD, RTAB-Map, OKVIS2), each wrapped as a CyberCortex.AI filter;
-- the datablock configurations (`etc/datablocks`), the sensor calibrations (`etc/calibration`) and the evaluation scripts (`tools/eval`).
+- the datablock configurations (`etc/datablocks`), the sensor calibrations (`etc/calibration`), the dataset converter and the evaluation scripts (`tools`).
 
 ## Requirements
 
@@ -145,7 +145,16 @@ The baselines are Linux only and are built for evaluation. ORB-SLAM3, OpenVINS a
 
 ## Evaluation
 
-`tools/eval/run_eval.py` replays a set of sequences with ThreadSLAM and each baseline, one run at a time, and writes the trajectories and timings to `logs/eval`. `tools/eval/check_eval.py` compares those trajectories with the ground truth and reports ATE, RPE, scale and coverage. Each method is named after its datablock in `etc/datablocks`: `ThreadSlam` (`thread_slam.conf`), `orbslam3`, `openvins`, `vinsrgbd`, `rtabmap` and `okvis2`. Pass these names to `--methods` to run or compare only some of them. Both scripts need Python 3 with `libconf`, `numpy` and `scipy`. Run either one with `--help` to see its options.
+The evaluation sequences are first converted to the CyberCortex.AI dataset format with `tools/dataset2cybercortex.py`. It reads the ROS bags and ground truth of [VCU-RVI](https://vcu-rvi-dataset.github.io) and the unpacked recordings of [ROVER](https://iis-esslingen.github.io/rover), and writes each sequence to `<out>/vcu_rvi/<sequence>` or `<out>/rover/<recording>`, with its camera and IMU calibration and its ground truth. It needs Python 3 with `numpy` and `opencv-python`, and `rosbags` for VCU-RVI. A ROVER archive unpacks into a folder named after its date only, so unpack each one into a folder named after the archive, e.g. `garden_small_summer_2023-08-18/`:
+
+```bash
+python tools/dataset2cybercortex.py vcu_rvi /path/to/vcu_rvi -o /path/to/cyc
+python tools/dataset2cybercortex.py rover /path/to/rover -o /path/to/cyc
+```
+
+Pass the same folder to `run_eval.py` and `check_eval.py` with `--data /path/to/cyc`.
+
+`tools/run_eval.py` replays a set of sequences with ThreadSLAM and each baseline, one run at a time, and writes the trajectories and timings to `logs/eval`. `tools/check_eval.py` compares those trajectories with the ground truth and reports ATE, RPE, scale and coverage. Each method is named after its datablock in `etc/datablocks`: `ThreadSlam` (`thread_slam.conf`), `orbslam3`, `openvins`, `vinsrgbd`, `rtabmap` and `okvis2`. Pass these names to `--methods` to run or compare only some of them. Both scripts need Python 3 with `libconf`, `numpy` and `scipy`. Run either one with `--help` to see its options.
 
 ## Repository layout
 
@@ -158,7 +167,7 @@ doc/            figures
 etc/            datablocks, calibrations, vocabulary, object classes
 logs/           run logs and evaluation output
 src/            baseline filters and their shared code (src/baselines_common)
-tools/eval/     evaluation scripts
+tools/          dataset converter and evaluation scripts
 ```
 
 ## Citation
