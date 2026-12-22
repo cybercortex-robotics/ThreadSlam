@@ -31,12 +31,12 @@ ones that did not end "ok", --force reruns everything selected.
 
 Run it with the CyberCortex.AI venv (needs libconf):
     source /home/sorin/dev/src/CyberCortex.AI/venv/bin/activate
-    python tools/eval/run_eval.py                                # lists the datasets
-    python tools/eval/run_eval.py vcu_rvi --dry-run              # plan + confs, nothing is run
-    python tools/eval/run_eval.py vcu_rvi                        # every method on every VCU-RVI sequence
-    python tools/eval/run_eval.py tum_rgbd rover                 # several datasets
-    python tools/eval/run_eval.py all                            # every dataset
-    python tools/eval/run_eval.py vcu_rvi --methods ThreadSlam,orbslam3 --seqs 'lab-simple*'
+    python tools/run_eval.py                                # lists the datasets
+    python tools/run_eval.py vcu_rvi --dry-run              # plan + confs, nothing is run
+    python tools/run_eval.py vcu_rvi                        # every method on every VCU-RVI sequence
+    python tools/run_eval.py tum_rgbd rover                 # several datasets
+    python tools/run_eval.py all                            # every dataset
+    python tools/run_eval.py vcu_rvi --methods ThreadSlam,orbslam3 --seqs 'lab-simple*'
 """
 
 import argparse
@@ -61,7 +61,7 @@ try:
 except ImportError:
     sys.exit("libconf not found: run with the venv, e.g. /home/sorin/dev/src/CyberCortex.AI/venv/bin/python " + " ".join(sys.argv))
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = Path("/home/sorin/data/evaluation/cyc")
 
 CAMERA_TYPE = "CyC_RGBDCAMERA_FILTER_TYPE"

@@ -15,7 +15,7 @@ Writes, in <dest>:
                                              camera's data_descriptor.csv of the sequences without ground truth
         tables/<dataset>.txt, .csv           check_eval.py's tables and metrics, computed on the archive
         provenance.csv                       per run: start, end, and the other runs of --out that ran at the same time
-        code/                                tools/eval/*.py, plot_trajectories.py (DEV), code/convert: the converter
+        code/                                tools/*.py, plot_trajectories.py (DEV), code/convert: the converter
         VERSIONS.txt                         commits of the code (uncommitted changes listed), Python, numpy, scipy
         SHA256SUMS                           every file of the archive, the logs included
     ThreadSLAM_eval_README.md                the README, also next to the zips (shown on the repository's page)
@@ -35,7 +35,7 @@ Check: check_eval.py runs on --out and on the archive; the zips are written only
 
 Run it with the CyberCortex.AI venv (numpy, scipy):
     source /home/sorin/dev/src/CyberCortex.AI/venv/bin/activate
-    python tools/eval/make_archive.py /path/to/folder
+    python tools/make_archive.py /path/to/folder
 """
 
 import argparse
@@ -58,7 +58,7 @@ from pathlib import Path
 
 import check_eval as ce         # same folder; exits when numpy / scipy are missing
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1]
 NAME = "ThreadSLAM_eval"
 PAPER = ("ThreadSLAM: Real-time RGB-D-Inertial State Estimation and Mapping with a Sliding-Window Factor Graph and a "
          "Persistent Map")
@@ -460,7 +460,7 @@ def main():
     print(f"ground truth from {args.data}: {len(gt_seqs)} sequences, {n_files} files ({size(nbytes)})")
 
     # Code
-    code = [(p, root / "code" / p.name) for p in sorted((REPO / "tools" / "eval").glob("*.py"))]
+    code = [(p, root / "code" / p.name) for p in sorted((REPO / "tools").glob("*.py"))]
     code += [(p, root / "code" / p.name) for p in DEV_CODE]
     code += [(args.data.parent / "tools" / n, root / "code" / "convert" / n) for n in CONVERT_TOOLS]
     for src, dst in code:

@@ -20,8 +20,8 @@ is kept (--force rewrites it).
 
 Run it with the CyberCortex.AI venv (needs numpy, scipy, opencv, libconf):
     source /home/sorin/dev/src/CyberCortex.AI/venv/bin/activate
-    python tools/eval/measure_loop.py /home/sorin/data/evaluation/cyc/robots
-    python tools/eval/measure_loop.py /home/sorin/data/evaluation/cyc/robots --seqs 'wheeled*' --dry-run
+    python tools/measure_loop.py /home/sorin/data/evaluation/cyc/robots
+    python tools/measure_loop.py /home/sorin/data/evaluation/cyc/robots --seqs 'wheeled*' --dry-run
 """
 
 import argparse

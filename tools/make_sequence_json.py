@@ -11,9 +11,9 @@ folder has one, none otherwise: check_eval.py then evaluates it in its no-ground
 loop_anchors.json of measure_loop.py, divergence, flat-floor check).
 A sequence.json that exists is kept (--force rewrites it); --planar and --max-speed are set in it all the same.
 
-    python tools/eval/make_sequence_json.py /home/sorin/data/evaluation/cyc/robots
-    python tools/eval/make_sequence_json.py /home/sorin/data/evaluation/cyc/robots --seqs 'drone*' --dry-run
-    python tools/eval/make_sequence_json.py /home/sorin/data/evaluation/cyc/robots --seqs 'wheeled*,humanoid*' --planar
+    python tools/make_sequence_json.py /home/sorin/data/evaluation/cyc/robots
+    python tools/make_sequence_json.py /home/sorin/data/evaluation/cyc/robots --seqs 'drone*' --dry-run
+    python tools/make_sequence_json.py /home/sorin/data/evaluation/cyc/robots --seqs 'wheeled*,humanoid*' --planar
 """
 
 import argparse
