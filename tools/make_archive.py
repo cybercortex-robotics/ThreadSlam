@@ -295,7 +295,7 @@ slower than the camera drops frames (Section *Baselines and Protocol* of the pap
 |---|---|
 | `results/<dataset>/<method>_trajectory_<sequence>.txt` | causal trajectory: the pose the method published for each frame while the sequence ran. TUM format, one pose per line: `timestamp tx ty tz qx qy qz qw` (s, m), pose of the body frame in the method's world frame |
 | `results/<dataset>/<method>_LC_trajectory_<sequence>.txt` | loop-closure (LC) trajectory, written at the end of the sequence, with the corrections of the later loop closures applied to the earlier poses (ThreadSLAM, VINS-RGBD, ORB-SLAM3, OKVIS2). Same format |
-| `results/<dataset>/<method>_timing_<sequence>.csv` | per frame: `timestamp_ms`, processing time `track_ms`, the method's tracking state, `pose_valid` (1: a pose was published) |
+| `results/<dataset>/<method>_timing_<sequence>.csv` | per frame: `timestamp_ms`, processing time `track_ms`, the method's tracking state (ThreadSLAM: 2 tracking, 3 lost for less than 1 s, 4 lost for more than 1 s, -1 no pose published for the image), `pose_valid` (1: a pose was published) |
 | `results/<dataset>/confs/<method>_<sequence>.conf` | the CyberCortex.AI configuration that was run |
 | `results/<dataset>/runs/<method>_<sequence>.json` | run record: status, exit code, wall time, frames, poses, processing time |
 | `results/<dataset>/logs/<method>_<sequence>.log` | log of the run (log zips); `.console.txt`: first and last console lines; `.crash.txt`: backtrace of every thread after a crash |
@@ -326,7 +326,7 @@ trajectories are ranked separately.
 | Median ATE per sequence category | `tables/vcu_rvi.csv`, `ate_rmse`; category: the sequence name without its number, the corridor-manual and corridor-bumper sequences counted as corridor; a run with a `failure` counts as infinite |
 | ATE on ROVER | `check_eval.py rover`, column ATE |
 | Loop drift on the robot sequences | `check_eval.py robots`, column drift |
-| ThreadSLAM on the robots | `tables/robots.csv`, ThreadSlam rows: `ms_mean`, `ms_p95`, `frames_valid` / `frames`; map losses and loop closures: the ThreadSLAM logs (TODO: the log lines counted) |
+| ThreadSLAM on the robots | over all the images of the sequences of each robot (`results/robots/ThreadSlam_timing_<sequence>.csv`): mean and 95th percentile of `track_ms`, share of the rows with `pose_valid` 1, and map losses = runs of `tracking_state` 4 (tracking lost for more than 1 s); loop closures: the lines with `LOOP CLOSURE:` in `results/robots/logs/ThreadSlam_<sequence>.log` |
 | Per-frame processing time | `tables/vcu_rvi.csv`: median over the VCU-RVI sequences of `ms_mean` and `ms_p95` |
 | Estimated trajectories (figure) | `python code/plot_trajectories.py --out results --data ground_truth -o trajectories.png` |
 
