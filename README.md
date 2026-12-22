@@ -147,6 +147,8 @@ The baselines are Linux only and are built for evaluation. ORB-SLAM3, OpenVINS a
 
 `tools/eval/run_eval.py` replays a set of sequences with ThreadSLAM and each baseline, one run at a time, and writes the trajectories and timings to `logs/eval`. `tools/eval/check_eval.py` compares those trajectories with the ground truth and reports ATE, RPE, scale and coverage. Each method is named after its datablock in `etc/datablocks`: `ThreadSlam` (`thread_slam.conf`), `orbslam3`, `openvins`, `vinsrgbd`, `rtabmap` and `okvis2`. Pass these names to `--methods` to run or compare only some of them. Both scripts need Python 3 with `libconf`, `numpy` and `scipy`. Run either one with `--help` to see its options.
 
+Some sequences, such as the robot recordings, have no ground truth. For these, `tools/eval/measure_loop.py` finds pairs of frames, at least 20 s apart, that show the same place, and measures the relative pose between them from the RGB-D images alone, without any SLAM method. You run it once per dataset; it also needs `opencv-python`. `check_eval.py` then ranks the methods by their loop drift, the error of their estimated pose on those frame pairs. It also marks a run that moves impossibly fast as diverged, and flags a run that leaves the floor plane on sequences marked as flat-floor (`make_sequence_json.py --planar`). Loop closure hides drift, so to measure a method's odometry drift, run it with loop closure turned off.
+
 ## Repository layout
 
 ```

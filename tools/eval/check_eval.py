@@ -24,6 +24,27 @@ Ground truth per dataset:
 The poses are compared at the timestamps of the sparser stream, the denser one interpolated (linear + slerp) where its
 samples are at most --max-gap apart: mocap dropouts and the corridors outside the mocap volume are left out.
 
+No-ground-truth mode, for the sequences without one (sequence.json "ground_truth": null, e.g. the CyC robot recordings):
+    drift    error of the estimated relative pose T_W_Bi^-1 * T_W_Bj on the frame pairs of the sequence's loop_anchors.json
+             (measure_loop.py: frames at least 20 s apart that see the same place, registered from their RGB-D images),
+             median over the pairs that all the completed runs of the sequence cover, so that they compare like for like
+             (translation [cm], rotation [deg]); the numbers depend on the runs selected (--methods). Loop closure hides
+             drift: run a method with its loop closure off to measure the drift of its odometry
+    path     path length, from poses 1 s apart (walking sway and jitter left out). Off the median path of the methods by
+             more than PATH_RATIO either way, the run counts as a failure: a stalled estimate barely moves and scores a
+             small loop drift. The median of the completed runs of every method with a result on the sequence, one per
+             method (the <method>_LC ones left out), whatever --methods selects, when there are at least PATH_MIN_RUNS
+             of them: a run fails the check alike in every table
+    v p90    90th percentile of the speed over 1 s: above the sequence's max speed (sequence.json "max_speed_mps",
+             --max-speed, default MAX_SPEED_MPS), the run has diverged
+    plane    RMS distance of the positions from their best-fit plane; tilt: RMS change of the body's attitude to that plane.
+             Flagged with ! above PLANE_FLAG_M on a sequence on a flat floor (sequence.json "planar": true, or --planar)
+    cover    share of the recording's camera time with estimated poses, on the camera's clock with the recording's own gaps
+             (camera frames more than 1 s apart) cut out: an estimate gap longer than 1 s there counts as not covered
+The runs rank by drift. The failures are as above, plus a diverged run, a run with its path off the median and a run with
+no pose at any loop pair. Without loop_anchors.json (not measured, or the sequence never comes back) the completed runs
+share the places.
+
 Run it with the CyberCortex.AI venv (needs numpy, scipy):
     source /home/sorin/dev/src/CyberCortex.AI/venv/bin/activate
     python tools/eval/check_eval.py                                  # lists the datasets with results
@@ -31,6 +52,8 @@ Run it with the CyberCortex.AI venv (needs numpy, scipy):
     python tools/eval/check_eval.py vcu_rvi --seqs 'lab-simple*'     # tables + summary of the lab-simple sequences
     python tools/eval/check_eval.py vcu_rvi --scan-offset            # + best camera / ground-truth time offset
     python tools/eval/check_eval.py all --csv logs/eval/eval.csv     # every dataset, metrics also written as CSV
+    python tools/eval/measure_loop.py /home/sorin/data/evaluation/cyc/robots     # once: loop anchors of the robot recordings
+    python tools/eval/check_eval.py robots                           # no-ground-truth mode
 """
 
 import argparse
@@ -63,6 +86,14 @@ RUNNING_S = 30.0                    # outputs written this recently without a ne
 HUGE_M = 1e3                        # errors above 1 km are printed as such
 MIN_COVER = 0.9                     # a run covering less of the ground-truth time counts as a failure in the rankings
 COMPLETED = ("ok", "stale record", "no record")   # statuses of a run that finished (stale / no record: its outputs are there)
+# No-ground-truth mode
+ANCHORS_FILE = "loop_anchors.json"  # written by measure_loop.py into the sequence's folder
+SPEED_WINDOW_S = 1.0                # speeds and path length from poses this far apart
+MAX_SPEED_MPS = 5.0                 # 90th percentile of the speed above this: diverged (sequence.json "max_speed_mps")
+PLANE_FLAG_M = 0.25                 # planar sequence: RMS distance from the fitted plane above this is flagged with !
+PLANE_MIN_SPREAD_M = 0.5            # positions spread less than this in their 2nd direction: no plane fitted
+PATH_RATIO = 2.0                    # path off the methods' median by more than this factor, either way: a failure
+PATH_MIN_RUNS = 3                   # fewer completed runs (one per method) on a sequence: no path check
 
 
 # ------------------------------------------------------------------------------------------------ trajectories
@@ -128,6 +159,8 @@ class GroundTruth:
 
 
 def load_ground_truth(seq_dir, meta, max_gap):
+    if "ground_truth" in meta and meta["ground_truth"] is None:
+        return None, "no ground truth"
     gt = meta.get("ground_truth") or {}
     body = gt.get("body_file")
     name = body or gt.get("file") or "groundtruth.txt"
@@ -251,6 +284,145 @@ def scan_offset(gt, t, p, q, args):
     return best
 
 
+# ------------------------------------------------------------------------------------------------ no ground truth
+@dataclass
+class Anchors:
+    t_i: np.ndarray
+    t_j: np.ndarray
+    t: np.ndarray               # translation of T_Bi_Bj, Nx3
+    R: Rotation                 # rotation of T_Bi_Bj
+
+
+@dataclass
+class NoGt:
+    why: str                    # why there is no ground truth
+    anchors: Anchors            # None: not measured, or the sequence never comes back
+    planar: bool
+    max_speed: float
+    t_cam: np.ndarray = None    # the recording's camera stamps [s] (None: not found)
+
+
+def camera_stamps(seq):
+    """The recording's camera stamps [s], sorted: timestamp_image_0 of the camera's data_descriptor.csv (the folder of
+    the camera's calibration file in sequence.json "cyc_conf", else datastream_1). None if not found."""
+    cal = (seq.meta.get("cyc_conf") or {}).get("CameraFront.CalibrationFile")
+    desc = seq.dir / (Path(cal).parent.name if cal else "datastream_1") / "data_descriptor.csv"
+    if not desc.exists():
+        return None
+    with open(desc, newline="") as f:
+        t = [float(r["timestamp_image_0"]) / 1e3 for r in csv.DictReader(f) if (r.get("timestamp_image_0") or "").strip()]
+    return np.unique(t) if len(t) >= 2 else None
+
+
+def load_anchors(seq_dir):
+    path = seq_dir / ANCHORS_FILE
+    if not path.exists():
+        return None
+    pairs = json.loads(path.read_text()).get("pairs") or []
+    if not pairs:
+        return None
+    return Anchors(np.array([x["t_i"] for x in pairs], float), np.array([x["t_j"] for x in pairs], float),
+                   np.array([x["t"] for x in pairs], float), Rotation.from_quat([x["q"] for x in pairs]))
+
+
+def span_coverage(t_est, t0, t1, t_cam=None):
+    """Share of [t0, t1] between consecutive estimate stamps at most COVER_GAP_S apart. With the recording's camera stamps
+    t_cam: on the camera's clock with the recording's own gaps (frames more than COVER_GAP_S apart) cut out, so that
+    such a gap counts neither as covered nor as uncovered, and an estimate gap across it is measured without it."""
+    if t_cam is not None:
+        dt = np.diff(t_cam)
+        clock = np.r_[0.0, np.cumsum(np.where(dt <= COVER_GAP_S, dt, 0.0))]
+        t_est, t0, t1 = np.interp(t_est, t_cam, clock), np.interp(t0, t_cam, clock), np.interp(t1, t_cam, clock)
+    if len(t_est) < 2 or t1 <= t0:
+        return 0.0
+    a, b = t_est[:-1], t_est[1:]
+    ok = b - a <= COVER_GAP_S
+    return float((np.clip(b[ok], t0, t1) - np.clip(a[ok], t0, t1)).sum() / (t1 - t0))
+
+
+def evaluate_nogt(t, p, q, nogt, args):
+    """Metrics of a trajectory without ground truth: loop drift (on the anchors), path, speed, plane, tilt."""
+    t = t + args.t_offset
+    res = {"n": len(t), "max_speed": nogt.max_speed}
+
+    # Path and speeds from poses SPEED_WINDOW_S apart, not across gaps
+    j = np.searchsorted(t, t + SPEED_WINDOW_S)
+    i = np.flatnonzero(j < len(t))
+    j = j[i]
+    ok = t[j] - t[i] <= SPEED_WINDOW_S + COVER_GAP_S
+    i, j = i[ok], j[ok]
+    if len(i):
+        res["v_p90"] = float(np.percentile(np.linalg.norm(p[j] - p[i], axis=1) / (t[j] - t[i]), 90))
+    keep, last = [], -np.inf
+    for k, tk in enumerate(t):
+        if tk - last >= SPEED_WINDOW_S:
+            keep.append(k)
+            last = tk
+    keep = np.array(keep)
+    steps = np.linalg.norm(np.diff(p[keep], axis=0), axis=1)
+    res["path"] = float(steps[np.diff(t[keep]) <= SPEED_WINDOW_S + COVER_GAP_S].sum())
+
+    # Plane through the positions, and the body's attitude to it
+    c = p - p.mean(0)
+    _, S, Vt = np.linalg.svd(c, full_matrices=False)
+    if len(t) >= 3 and S[1] / np.sqrt(len(t)) >= PLANE_MIN_SPREAD_M:
+        normal = Vt[2]
+        res["plane_rms"] = float(np.sqrt(((c @ normal) ** 2).mean()))
+        up = Rotation.from_quat(q).inv().apply(normal)              # the plane's normal in the body frame
+        mean_up = up.mean(0) / np.linalg.norm(up.mean(0))
+        tilt = np.degrees(np.arccos(np.clip(up @ mean_up, -1.0, 1.0)))
+        res["tilt_rms"] = float(np.sqrt((tilt ** 2).mean()))
+
+    # Loop drift: the estimated T_Bi_Bj against the measured one, on the pairs inside the trajectory
+    a = nogt.anchors
+    if a is not None:
+        res["anchor_pairs"] = len(a.t_i)
+        m = np.flatnonzero(bracketed(t, a.t_i, args.max_gap) & bracketed(t, a.t_j, args.max_gap))
+        if len(m):
+            ti, tj = a.t_i[m], a.t_j[m]
+            Ri, Rj = interp_rotations(t, q, ti), interp_rotations(t, q, tj)
+            t_rel = Ri.inv().apply(interp_positions(t, p, tj) - interp_positions(t, p, ti))
+            e_t = np.linalg.norm(t_rel - a.t[m], axis=1)
+            e_r = np.degrees((a.R[m].inv() * (Ri.inv() * Rj)).magnitude())
+            res["_pairs"] = (m, e_t, e_r)                       # per pair, for common_pairs()
+            res.update(drift_t=float(np.median(e_t)), drift_r=float(np.median(e_r)), drift_pairs=len(m))
+    return res
+
+
+def common_pairs(rows):
+    """Loop drift of each run on the anchor pairs that all the completed runs cover, so that they compare like for like
+    (the inertial methods start later, and the early pairs are not theirs). A run not covering all of them: on its
+    share of them. Number of common pairs, or None (fewer than 2 completed runs, or none in common: own pairs kept)."""
+    done = [r for r in rows if not failure(r) and "_pairs" in r.res]
+    if len(done) < 2:
+        return None
+    common = set.intersection(*(set(r.res["_pairs"][0].tolist()) for r in done))
+    if not common:
+        return None
+    for r in rows:
+        if "_pairs" not in r.res:
+            continue
+        m, e_t, e_r = r.res["_pairs"]
+        k = np.isin(m, list(common))
+        if k.any():
+            r.res.update(drift_t=float(np.median(e_t[k])), drift_r=float(np.median(e_r[k])), drift_pairs=int(k.sum()))
+    return len(common)
+
+
+def path_medians(rows, runs):
+    """Gives each run of rows the median path of the methods, which failure() checks it against: the median of the
+    completed runs, when there are at least PATH_MIN_RUNS of them. runs: one per method with a result on the sequence
+    (the <method>_LC ones left out: the same run after its loop closures), whatever --methods selects, so that a run
+    fails the check alike in every table. Before common_pairs(): a run with its path off does not decide the common
+    pairs."""
+    paths = [r.res["path"] for r in runs if not failure(r) and "path" in r.res and not r.method.endswith(LC_SUFFIX)]
+    if len(paths) < PATH_MIN_RUNS or np.median(paths) <= 0.0:
+        return
+    for r in rows:
+        if "path" in r.res:
+            r.res["path_median"] = float(np.median(paths))
+
+
 # ------------------------------------------------------------------------------------------------ results on disk
 @dataclass
 class Sequence:
@@ -274,6 +446,8 @@ class Row:
     res: dict = field(default_factory=dict)
     offset: tuple = None
     note: str = ""
+    flag: bool = False          # printed with ! (scale off; off the floor plane)
+    nogt: bool = False          # evaluated without ground truth
 
 
 def discover_sequences(data_root):
@@ -321,8 +495,8 @@ def read_timing(path):
     return len(ms), valid, float(np.mean(ms)), float(np.percentile(ms, 95))
 
 
-def evaluate_row(method, seq, out_dir, gt, args):
-    row = Row(method)
+def evaluate_row(method, seq, out_dir, gt, nogt, args):
+    row = Row(method, nogt=gt is None)
     base = method[: -len(LC_SUFFIX)] if method.endswith(LC_SUFFIX) else method
     run_json = out_dir / "runs" / f"{base}_{seq.name}.json"
     traj = out_dir / f"{method}_trajectory_{seq.name}.txt"
@@ -350,8 +524,18 @@ def evaluate_row(method, seq, out_dir, gt, args):
 
     t, p, q = load_tum(traj)
     row.poses = len(t)
-    if gt is None or len(t) == 0:
-        row.note = "no poses" if len(t) == 0 else ""
+    if len(t) == 0:
+        row.note = "no poses"
+        return row
+    if gt is None:
+        t0, t1 = float(seq.meta.get("t_first_s", t[0])), float(seq.meta.get("t_last_s", t[-1]))
+        row.cover = span_coverage(t + args.t_offset, t0, t1, nogt.t_cam)
+        if len(t) < MIN_POSES:
+            row.note = "too few poses"
+            return row
+        row.res = evaluate_nogt(t, p, q, nogt, args)
+        if nogt.planar and row.res.get("plane_rms", 0.0) > PLANE_FLAG_M:
+            row.flag, row.note = True, f"off the floor plane (RMS {row.res['plane_rms']:.2f} m): drift in height?"
         return row
     t0, t1 = float(seq.meta.get("t_first_s", gt.t[0])), float(seq.meta.get("t_last_s", gt.t[-1]))
     row.cover = coverage(gt, t + args.t_offset, t0, t1)
@@ -361,7 +545,7 @@ def evaluate_row(method, seq, out_dir, gt, args):
         return row
     row.res = res
     if not (SCALE_FLAG[0] <= res["scale"] <= SCALE_FLAG[1]):
-        row.note = "scale off: diverged / wrong metric scale?"
+        row.flag, row.note = True, "scale off: diverged / wrong metric scale?"
     if args.scan_offset:
         row.offset = scan_offset(gt, t, p, q, args)
     return row
@@ -373,17 +557,36 @@ def failure(r):
     if r.status not in COMPLETED:
         return r.status
     if not r.res:
-        return "no gt" if r.poses else "no poses"
+        return "no poses" if r.nogt or not r.poses else "no gt"
+    if r.nogt and r.res.get("v_p90", 0.0) > r.res["max_speed"]:
+        return "diverged"
     if r.cover is not None and r.cover < MIN_COVER:
         return f"cover {r.cover:.0%}"
+    if r.nogt and "path_median" in r.res and not 1.0 / PATH_RATIO <= r.res["path"] / r.res["path_median"] <= PATH_RATIO:
+        return f"path {r.res['path'] / r.res['path_median']:.2f}x"
+    if r.nogt and r.res.get("anchor_pairs") and "drift_t" not in r.res:
+        return "no loop pose"
     return ""
 
 
+def score(r):
+    """What the completed runs rank by: ATE RMSE, or loop drift without ground truth (None: nothing to rank by)."""
+    return r.res.get("drift_t") if r.nogt else r.res.get("ate_rmse")
+
+
+def ranked(rows):
+    """The completed runs in ranking order and their places (shared when there is nothing to rank by)."""
+    done = [r for r in rows if not failure(r)]
+    if any(score(r) is None for r in done):
+        return done, {r.method: (len(done) + 1) / 2.0 for r in done}
+    done.sort(key=score)
+    return done, {r.method: float(i + 1) for i, r in enumerate(done)}
+
+
 def sequence_ranks(rows):
-    """Rank of each method on one sequence: the completed runs 1..k by ATE RMSE, the failures share the places after
-    them (fractional rank, as for ties: 2 failures after 5 completed runs both get 6.5)."""
-    done = sorted((r for r in rows if not failure(r)), key=lambda r: r.res["ate_rmse"])
-    ranks = {r.method: float(i + 1) for i, r in enumerate(done)}
+    """Rank of each method on one sequence: the completed runs 1..k by ATE RMSE (loop drift without ground truth), the
+    failures share the places after them (fractional rank, as for ties: 2 failures after 5 completed runs both get 6.5)."""
+    done, ranks = ranked(rows)
     fail_rank = len(done) + (len(rows) - len(done) + 1) / 2.0
     return {r.method: ranks.get(r.method, fail_rank) for r in rows}
 
@@ -423,7 +626,7 @@ def print_table(seq, gt_label, gt_time, gt_path, rows, args):
     for r in rows:
         x = r.res
         scale = fmt(x.get("scale"), ".3f")
-        if x and r.note.startswith("scale"):
+        if x and r.flag:
             scale += "!"
         frames = "-" if r.frames is None else f"{r.frames}/{frames_total}" if frames_total else str(r.frames)
         line = [rank.get(r.method, ""), r.method, r.status, r.run_time,
@@ -450,44 +653,123 @@ def print_table(seq, gt_label, gt_time, gt_path, rows, args):
             print(f"  {r.method}: {failure(r)} of the ground-truth time (< {MIN_COVER:.0%}): ranked as a failure")
 
 
-def print_summary(seqs, table, methods):
-    """Sequence x method ATE RMSE [m]. Methods ranked by their mean rank over the sequences, failures counted."""
+def print_table_nogt(seq, nogt, n_common, rows, args):
+    a = nogt.anchors
+    floor = f"flat floor (plane RMS above {PLANE_FLAG_M * 100:.0f} cm flagged !)" if nogt.planar else "no flat-floor check"
+    if a is not None:
+        gap = a.t_j - a.t_i
+        print(f"\n{seq.dataset}/{seq.name}   {nogt.why}: loop drift on the {len(gap)} frame pairs of {ANCHORS_FILE} "
+              f"({gap.min():.0f}-{gap.max():.0f} s apart)")
+        on = (f"the {n_common} pairs that all the completed runs cover (a failure: its share of them)" if n_common
+              else "the pairs each run covers")
+        print(f"  drift on {on}; diverged: speed above {nogt.max_speed:g} m/s 10% of the time; {floor}"
+              + (f"; t_offset {args.t_offset:+.3f} s" if args.t_offset else ""))
+    else:
+        print(f"\n{seq.dataset}/{seq.name}   {nogt.why}; no {ANCHORS_FILE} (measure_loop.py; or the sequence never comes back): "
+              "no loop drift, the completed runs are not ranked")
+        print(f"  diverged: speed above {nogt.max_speed:g} m/s 10% of the time; {floor}")
+    med = next((r.res["path_median"] for r in rows if "path_median" in r.res), None)
+    print(f"  path: a run off the methods' median of {med:.1f} m by more than {PATH_RATIO:g}x either way is a failure "
+          f"(median of the completed runs of all the methods, *{LC_SUFFIX} left out)" if med is not None else
+          f"  path: not checked (fewer than {PATH_MIN_RUNS} completed runs of all the methods, *{LC_SUFFIX} left out)")
+    done, places = ranked(rows)
+    failed = sorted((r for r in rows if failure(r) and r.res), key=lambda r: (score(r) is None, score(r) or 0.0))
+    rank = {m: ("=" if a is None else f"{v:.0f}") for m, v in places.items()}
+    rank.update({r.method: "x" for r in rows if failure(r) and (r.res or r.status != "not run")})
+    rows = done + failed + [r for r in rows if failure(r) and not r.res]
+    frames_total = seq.meta.get("frames")
+
+    head = ["#", "method", "status", "run at", "poses", "cover", "drift cm", "drift deg", "pairs", "path m", "v p90",
+            "plane cm", "tilt deg", "frames", "ms mean", "ms p95"]
+    lines = []
+    for r in rows:
+        x = r.res
+        plane = fmt_cm(x.get("plane_rms")) + ("!" if r.flag else "")
+        pairs = f"{x.get('drift_pairs', 0)}/{x['anchor_pairs']}" if x.get("anchor_pairs") else "-"
+        frames = "-" if r.frames is None else f"{r.frames}/{frames_total}" if frames_total else str(r.frames)
+        lines.append([rank.get(r.method, ""), r.method, r.status, r.run_time, str(r.poses) if r.poses else "-",
+                      fmt(r.cover, ".0%"), fmt_cm(x.get("drift_t")), fmt(x.get("drift_r"), ".2f"), pairs,
+                      fmt(x.get("path"), ".1f"), fmt(x.get("v_p90"), ".2f"), plane, fmt(x.get("tilt_rms"), ".1f"),
+                      frames, fmt(r.ms_mean, ".1f"), fmt(r.ms_p95, ".1f")])
+    widths = [max(len(h), *(len(l[k]) for l in lines)) for k, h in enumerate(head)]
+    left = {1, 2, 3}
+    def show(cells):
+        return "  " + "  ".join(c.ljust(w) if k in left else c.rjust(w) for k, (c, w) in enumerate(zip(cells, widths)))
+    print(show(head))
+    print("  " + "  ".join("-" * w for w in widths))
+    for l in lines:
+        print(show(l))
+    for r in rows:
+        why = failure(r) if r.res and r.status in COMPLETED else ""
+        if r.note and not (r.flag and failure(r)):         # off the floor plane: said of the runs that count only
+            print(f"  {r.method}: {r.note}")
+        if why == "diverged":
+            print(f"  {r.method}: diverged (speed {r.res['v_p90']:.1f} m/s or more 10% of the time): ranked as a failure")
+        elif why == "no loop pose":
+            print(f"  {r.method}: no pose at both frames of any loop pair: ranked as a failure")
+        elif why.startswith("path"):
+            print(f"  {r.method}: path {r.res['path']:.1f} m, {why[5:]} the median: stalled or drifting, ranked as a failure")
+        elif why:
+            print(f"  {r.method}: {why} of the recording's camera time (< {MIN_COVER:.0%}): ranked as a failure")
+
+
+def print_summary(seqs, table, methods, nogt=False):
+    """Sequence x method ATE RMSE [m] (loop drift [m] for the sequences without ground truth). Methods ranked by their
+    mean rank over the sequences, failures counted."""
     names = [f"{s.dataset}/{s.name}" for s in seqs]
     # A method missing from a sequence's table (not in that dataset) is a failure there too: "not run"
-    rows_of = {n: {m: table.get((s.dataset, s.name), {}).get(m) or Row(m) for m in methods} for s, n in zip(seqs, names)}
+    rows_of = {n: {m: table.get((s.dataset, s.name), {}).get(m) or Row(m, nogt=nogt) for m in methods} for s, n in zip(seqs, names)}
     ranks = {n: sequence_ranks(list(rows_of[n].values())) for n in names}
+    metric = "loop drift" if nogt else "ATE"
+    med_key = f"median {metric} (failure = inf)"
 
     def mean_rank(m):
         return float(np.mean([ranks[n][m] for n in names]))
 
-    def median_ate(m):
-        # Failures count as an infinite error: a method failing on half of the sequences or more has no finite median
-        return float(np.median([rows_of[n][m].res["ate_rmse"] if not failure(rows_of[n][m]) else np.inf for n in names]))
+    def median_score(m):
+        # Failures count as an infinite error: a method failing on half of the sequences or more has no finite median.
+        # Completed runs with nothing to rank by (no loop anchors) are left out; none left: nan
+        v = [np.inf if failure(rows_of[n][m]) else score(rows_of[n][m]) for n in names]
+        v = [x for x in v if x is not None]
+        return float(np.median(v)) if v else np.nan
 
-    methods = sorted(methods, key=lambda m: (mean_rank(m), median_ate(m)))
-    print("\nSummary: ATE RMSE [m]; methods ranked by their mean rank over the sequences. On each sequence the completed runs"
-          f" rank by ATE RMSE and the failures (status, no pose inside the ground truth, cover < {MIN_COVER:.0%}) share the last places."
-          " * best completed run of the sequence; ! scale off")
-    w0 = max(len("sequence"), len("median ATE (failure = inf)"), *(len(n) for n in names))
+    def sort_med(m):
+        med = median_score(m)
+        return np.inf if np.isnan(med) else med
+
+    methods = sorted(methods, key=lambda m: (mean_rank(m), sort_med(m)))
+    if nogt:
+        print(f"\nSummary, sequences without ground truth: loop drift [m]; methods ranked by their mean rank over the sequences. "
+              f"On each sequence the completed runs rank by loop drift and the failures (status, diverged, cover < {MIN_COVER:.0%}, "
+              f"path off the methods' median by more than {PATH_RATIO:g}x, no pose at any loop pair) share the last places; "
+              "ok: completed, no loop anchors to rank by."
+              " * best completed run of the sequence; ! off the floor plane")
+    else:
+        print("\nSummary: ATE RMSE [m]; methods ranked by their mean rank over the sequences. On each sequence the completed runs"
+              f" rank by ATE RMSE and the failures (status, no pose inside the ground truth, cover < {MIN_COVER:.0%}) share the last places."
+              " * best completed run of the sequence; ! scale off")
+    w0 = max(len("sequence"), len(med_key), *(len(n) for n in names))
     cells = {}
     for n in names:
         rows = rows_of[n]
-        vals = {m: r.res["ate_rmse"] for m, r in rows.items() if not failure(r)}
+        vals = {m: score(r) for m, r in rows.items() if not failure(r) and score(r) is not None}
         best = min(vals, key=vals.get) if vals else None
         for m in methods:
             r, why = rows[m], failure(rows[m])
             if why:
                 cells[n, m] = why
+            elif score(r) is None:
+                cells[n, m] = "ok" + ("!" if r.flag else "")
             else:
-                cells[n, m] = fmt_m(r.res["ate_rmse"]) + ("!" if r.note.startswith("scale") else "") + ("*" if m == best else "")
-    agg, keys = {}, ("mean rank", "completed", "median ATE (failure = inf)", "flagged !")
+                cells[n, m] = fmt_m(score(r)) + ("!" if r.flag else "") + ("*" if m == best else "")
+    agg, keys = {}, ("mean rank", "completed", med_key, "flagged !")
     for m in methods:
         rs = [rows_of[n][m] for n in names]
-        med = median_ate(m)
+        med = median_score(m)
         agg["mean rank", m] = f"{mean_rank(m):.2f}"
         agg["completed", m] = f"{sum(1 for r in rs if not failure(r))}/{len(names)}"
-        agg["median ATE (failure = inf)", m] = fmt_m(med) if np.isfinite(med) else "failed"
-        agg["flagged !", m] = str(sum(1 for r in rs if not failure(r) and r.note.startswith("scale")))
+        agg[med_key, m] = "-" if np.isnan(med) else fmt_m(med) if np.isfinite(med) else "failed"
+        agg["flagged !", m] = str(sum(1 for r in rs if not failure(r) and r.flag))
     widths = {m: max(len(m), *(len(cells[n, m]) for n in names), *(len(agg[k, m]) for k in keys)) for m in methods}
     print("  " + "sequence".ljust(w0) + "  " + "  ".join(m.rjust(widths[m]) for m in methods))
     print("  " + "-" * w0 + "  " + "  ".join("-" * widths[m] for m in methods))
@@ -499,8 +781,9 @@ def print_summary(seqs, table, methods):
 
 
 CSV_COLS = ["dataset", "sequence", "method", "status", "run_time", "poses", "n", "cover", "ate_rmse", "ate_mean",
-            "ate_median", "ate_max", "rot_rmse", "rpe_t", "rpe_r", "rpe_pairs", "scale", "frames", "frames_valid",
-            "ms_mean", "ms_p95", "best_t_offset", "ate_rmse_at_best_offset", "failure", "note"]
+            "ate_median", "ate_max", "rot_rmse", "rpe_t", "rpe_r", "rpe_pairs", "scale",
+            "drift_t", "drift_r", "drift_pairs", "anchor_pairs", "path", "path_median", "v_p90", "plane_rms", "tilt_rms",
+            "frames", "frames_valid", "ms_mean", "ms_p95", "best_t_offset", "ate_rmse_at_best_offset", "failure", "note"]
 
 
 def csv_row(seq, r):
@@ -533,6 +816,10 @@ def main():
     ap.add_argument("--max-gap", type=float, default=0.2,
                     help="largest gap between samples that is interpolated [s] (default 0.2; sparse ground truth: 3x its period)")
     ap.add_argument("--no-lc", action="store_true", help="leave out the <method>_LC trajectories (written at shutdown, after the loop closures)")
+    ap.add_argument("--planar", action="store_true",
+                    help="no ground truth: every sequence is on a flat floor (default: sequence.json \"planar\")")
+    ap.add_argument("--max-speed", type=float,
+                    help=f"no ground truth: speed [m/s] above which a run has diverged (default: sequence.json \"max_speed_mps\", else {MAX_SPEED_MPS:g})")
     ap.add_argument("--csv", type=Path, help="also write the metrics to this CSV file (metres, degrees)")
     ap.add_argument("--data", type=Path, default=DEFAULT_DATA, help=f"converted datablocks (default {DEFAULT_DATA})")
     ap.add_argument("--out", type=Path, default=REPO / "logs" / "eval", help="run_eval.py's output folder")
@@ -566,6 +853,7 @@ def main():
         ds_seqs = [s for s in seqs if s.dataset == ds]
         out_dir = out_root / ds
         methods = methods_in(out_dir, [s.name for s in ds_seqs]) if out_dir.is_dir() else set()
+        path_methods = method_order(m for m in methods if not m.endswith(LC_SUFFIX))    # path_medians(): all of them
         if wanted:
             methods = {m for m in methods if m in wanted or (m.endswith(LC_SUFFIX) and m[: -len(LC_SUFFIX)] in wanted)} | set(wanted)
         if args.no_lc:
@@ -576,21 +864,33 @@ def main():
             if not has_result and not args.all_seqs:
                 continue
             gt, why = load_ground_truth(seq.dir, seq.meta, args.max_gap)
-            rows = [evaluate_row(m, seq, out_dir, gt, args) for m in methods]
+            nogt = None
+            if gt is None:
+                max_speed = args.max_speed or float(seq.meta.get("max_speed_mps") or MAX_SPEED_MPS)
+                nogt = NoGt(why, load_anchors(seq.dir), args.planar or bool(seq.meta.get("planar")), max_speed,
+                            camera_stamps(seq))
+            rows = [evaluate_row(m, seq, out_dir, gt, nogt, args) for m in methods]
             if gt is not None:
                 gt_time, gt_path = gt_extent(gt, float(seq.meta.get("t_first_s", gt.t[0])), float(seq.meta.get("t_last_s", gt.t[-1])))
                 print_table(seq, gt.label, gt_time, gt_path, rows, args)
             else:
-                print_table(seq, why, 0.0, 0.0, rows, args)
+                by_method = {r.method: r for r in rows}
+                path_medians(rows, [by_method[m] if m in by_method else evaluate_row(m, seq, out_dir, gt, nogt, args)
+                                    for m in path_methods])
+                print_table_nogt(seq, nogt, common_pairs(rows), rows, args)
             table[(seq.dataset, seq.name)] = {r.method: r for r in rows}
-            shown.append(seq)
+            shown.append((seq, gt is None))
             all_methods.update(methods)
             csv_rows += [csv_row(seq, r) for r in rows]
 
     if not shown:
         sys.exit(f"no results in {out_root} for the selected sequences (--all-seqs lists them anyway)")
-    if len(shown) > 1:
-        print_summary(shown, table, method_order(all_methods))
+    # One summary for the sequences with ground truth (ATE), one for those without (loop drift): the two do not mix
+    for nogt in (False, True):
+        group = [s for s, n in shown if n == nogt]
+        if len(group) > 1:
+            methods = {m for s in group for m in table[(s.dataset, s.name)]}
+            print_summary(group, table, method_order(methods), nogt)
     if args.csv:
         args.csv.parent.mkdir(parents=True, exist_ok=True)
         with open(args.csv, "w", newline="") as f:
