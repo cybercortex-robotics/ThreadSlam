@@ -60,8 +60,8 @@ import check_eval as ce         # same folder; exits when numpy / scipy are miss
 
 REPO = Path(__file__).resolve().parents[1]
 NAME = "ThreadSLAM_eval"
-PAPER = ("ThreadSLAM: Real-time RGB-D-Inertial State Estimation and Mapping with a Sliding-Window Factor Graph and a "
-         "Persistent Map")
+PAPER = "ThreadSLAM: Real-Time RGB-D-Inertial SLAM for Legged, Wheeled and Aerial Robots"
+ROBOTS_DATA_URL = ""        # the Zenodo record of the robot recordings; while empty, the README says TODO
 DATASETS = ("vcu_rvi", "rover", "robots")                       # the datasets of the paper (TUM RGB-D is not in it)
 METHODS = {"ThreadSlam": "ThreadSLAM", "vinsrgbd": "VINS-RGBD", "orbslam3": "ORB-SLAM3", "rtabmap": "RTAB-Map",
            "okvis2": "OKVIS2", "openvins": "OpenVINS"}          # names in the README
@@ -232,14 +232,19 @@ def compare_metrics(a, b):
 
 
 # ------------------------------------------------------------------------------------------------ versions, README
-def git_lines(repo, with_url):
+def git_lines(repo, with_url, only=None):
+    """Commit and uncommitted changes of repo; with only (paths in repo), the archived files of a repository that
+    lends just those: its other changes are left out."""
     def git(*a):
         return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.rstrip()   # porcelain: keep " M"
     if not (repo / ".git").exists():
         return [f"{repo.name}: not found"]
     url = git("remote", "get-url", "origin") if with_url else ""
-    lines = [f"{repo.name}: commit {git('log', '-1', '--format=%H (%cd)', '--date=iso')}" + (f"  {url}" if url else "")]
+    lines = [f"{repo.name}: commit {git('log', '-1', '--format=%H (%cd)', '--date=iso')}" + (f"  {url}" if url else "")
+             + (f"  (archived from it: {', '.join(sorted(only))})" if only else "")]
     dirty = [line[3:] for line in git("status", "--porcelain", "--untracked-files=no").splitlines()]
+    if only:
+        dirty = [d for d in dirty if d in only]
     if dirty:
         lines.append(f"  uncommitted changes in {len(dirty)} files:")
         lines += [f"    {d}" for d in dirty]
@@ -250,7 +255,8 @@ def versions():
     import scipy
     lines = git_lines(REPO, True)
     if DEV_CODE[0].exists():
-        lines += git_lines(DEV_CODE[0].parents[2], False)
+        dev = DEV_CODE[0].parents[2]
+        lines += git_lines(dev, False, {p.relative_to(dev).as_posix() for p in DEV_CODE})
     lines.append(f"Python {sys.version.split()[0]}, numpy {ce.np.__version__}, scipy {scipy.__version__}")
     return "\n".join(lines) + "\n"
 
@@ -304,7 +310,7 @@ slower than the camera drops frames (Section *Baselines and Protocol* of the pap
 | `ground_truth/<dataset>/<sequence>/datastream_*/calibration.cal` | camera and IMU calibration given to every method |
 | `tables/<dataset>.txt`, `.csv` | the tables printed by `code/check_eval.py` on this archive, and its metrics, one row per run |
 | `provenance.csv` | per run: start and end time, and the other runs of the evaluation that ran at the same time (replays started outside the evaluation scripts are not known) |
-| `code/` | `run_eval.py` (runs every method on every sequence), `check_eval.py` (metrics and rankings), `measure_loop.py` (loop anchors of the robot recordings), `plot_trajectories.py` (trajectories figure); `code/convert/`: conversion of VCU-RVI and ROVER to the CyberCortex.AI format |
+| `code/` | `run_eval.py` (runs every method on every sequence), `check_eval.py` (metrics and rankings), `measure_loop.py` (loop anchors of the robot recordings), `plot_trajectories.py` (trajectories figure), `make_sequence_json.py` (`sequence.json` of the robot recordings), `make_archive.py` (builds this archive); `code/convert/`: the conversion of VCU-RVI and ROVER to the CyberCortex.AI format that made the archived sequences; `dataset2cybercortex.py`: the converter of the code repository, written after these sequences were converted |
 | `VERSIONS.txt` | commits of the code, Python, numpy and scipy versions |
 
 Run status: `ok`; `crash(<signal>)`; `exit(<code>)`; `timeout`; `interrupted`; `no_poses`.
@@ -330,10 +336,26 @@ trajectories are ranked separately.
 | Per-frame processing time | `tables/vcu_rvi.csv`: median over the VCU-RVI sequences of `ms_mean` and `ms_p95` |
 | Estimated trajectories (figure) | `python code/plot_trajectories.py --out results --data ground_truth -o trajectories.png` |
 
+## Third-party data
+
+The ground truth of the VCU-RVI and ROVER sequences in `ground_truth/` comes from these datasets: `groundtruth.txt` as
+published by their authors and, for VCU-RVI, `groundtruth_body.txt`, the same trajectory moved to the body frame. The
+`calibration.cal` files are derived from the calibration of the datasets. These files are included only so that the
+tables of the paper can be recomputed from this archive; they remain the work of the authors of the datasets. Get the
+recordings from the authors' pages, and cite the datasets when you use them:
+
+- VCU-RVI, <https://vcu-rvi-dataset.github.io>: H. Zhang, L. Jin and C. Ye, "The VCU-RVI Benchmark: Evaluating Visual
+  Inertial Odometry for Indoor Navigation Applications with an RGB-D Camera", in *Proc. IEEE/RSJ International
+  Conference on Intelligent Robots and Systems (IROS)*, 2020.
+- ROVER, <https://iis-esslingen.github.io/rover>: F. Schmidt, J. Daubermann, M. Mitschke, C. Blessing, S. Meyer,
+  M. Enzweiler and A. Valada, "ROVER: A Multiseason Dataset for Visual SLAM", *IEEE Transactions on Robotics*,
+  vol. 41, pp. 4005-4022, 2025, doi:10.1109/TRO.2025.3577026.
+
 ## Notes
 
-- The recordings themselves (images, depth, IMU) are not in this archive. VCU-RVI and ROVER are public;
-  `code/convert/` converts them to the format the runs read.{exit_crashes}
+- The recordings themselves (images, depth, IMU) are not in this archive. VCU-RVI and ROVER are public (see
+  *Third-party data*); `code/convert/` converts them to the format the runs read. The robot recordings are published
+  in their own record: {robots_data}.{exit_crashes}
 - The absolute paths of the evaluation computer, in the configurations, logs, run records and code, are replaced by
   `results`, `ground_truth`, `ThreadSlam` (the code repository) and `~` (the home folder).
 """
@@ -365,7 +387,9 @@ def readme(counts, records):
         paper=PAPER, name=NAME, date=time.strftime("%Y-%m-%d"),
         code_url=f"\n\nCode of ThreadSLAM and of the baseline wrappers: {url}" if url else "",
         dataset_list=", ".join(f"`{d}`" for d, (_, n_run) in counts.items() if n_run), dataset_rows="\n".join(rows),
-        methods=", ".join(f"{METHODS.get(m, m)} (`{m}`)" for m in methods), exit_crashes=exit_crashes)
+        methods=", ".join(f"{METHODS.get(m, m)} (`{m}`)" for m in methods), exit_crashes=exit_crashes,
+        robots_data=f"<{ROBOTS_DATA_URL}>" if ROBOTS_DATA_URL else
+                    "**TODO**: link to the Zenodo record of the robot recordings (not created yet)")
 
 
 # ------------------------------------------------------------------------------------------------ checks, zips
