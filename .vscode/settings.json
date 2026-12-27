@@ -20,5 +20,6 @@
         "editor.insertSpaces": true
     },
     "chat.fontSize": 18,
-    "github.copilot.enable": { "*": false }
+    "github.copilot.enable": { "*": false },
+    "attribution": { "commit": "", "pr": "" }
 }
